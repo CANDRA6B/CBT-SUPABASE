@@ -3418,149 +3418,35 @@
       }
     }
 
-  /* ================= PERBAIKAN IMPOR SOAL WORD (.DOCX) ================= */
-function normalizeQuestionForCommit(q, bankId) {
-  const qType = String(q.QuestionType || 'PG').toUpperCase();
-  const rawKey = String(q.AnswerKeyRaw || q.AnswerKey || '').trim();
+    async function handleParseWordDocument() {
+      const bankId = document.getElementById('wordImportBankSelect').value;
+      const fileInput = document.getElementById('wordFileInput');
+      if (!bankId) {
+        showToast('Pilih Bank Soal tujuan terlebih dahulu.', 'warning');
+        return;
+      }
+      if (!fileInput.files || !fileInput.files[0]) {
+        showToast('Pilih file dokumen Microsoft Word (.docx) terlebih dahulu.', 'warning');
+        return;
+      }
 
-  const normalizedOptions = qType === 'ESSAY' ? [] : (q.Options || []).map((o, idx) => {
-    const label = String(o.OptionLabel || (qType === 'PG' || qType === 'PGK' ? String.fromCharCode(65 + idx) : String(idx + 1))).trim().toUpperCase();
-    const pairText = String(o.PairText || '').trim();
-    let isCorrect = false;
+      const fileData = await readFileAsBase64(fileInput.files[0]);
+      const res = await callBackend(
+        'parseWordDocumentForPreview',
+        [STATE.token, { fileName: fileData.fileName, base64Data: fileData.base64 }],
+        'Mengekstrak teks & gambar dari dokumen Word ke Supabase Storage...'
+      );
 
-    if (qType === 'PG') {
-      isCorrect = label === rawKey.toUpperCase() || o.IsCorrect === true || String(o.IsCorrect).toUpperCase() === 'TRUE';
-    } else if (qType === 'PGK') {
-      const keyList = rawKey.toUpperCase().split(/[\s,;]+/).filter(Boolean);
-      isCorrect = keyList.includes(label) || o.IsCorrect === true || String(o.IsCorrect).toUpperCase() === 'TRUE';
-    } else if (qType === 'BENAR_SALAH') {
-      const normBs = ['SALAH', 'S', 'FALSE'].includes(pairText.toUpperCase()) ? 'SALAH' : 'BENAR';
-      isCorrect = normBs === 'BENAR';
-      return {
-        OptionLabel: label,
-        OptionText: String(o.OptionText || '').trim(),
-        OptionImageURL: String(o.OptionImageURL || '').trim(),
-        PairText: normBs,
-        IsCorrect: isCorrect
-      };
-    } else if (qType === 'MENJODOHKAN') {
-      isCorrect = Boolean(String(o.OptionText || '').trim() && pairText);
+      if (!res.success) {
+        showToast(res.message, 'error');
+        return;
+      }
+
+      STATE.wordPreviewList = res.questions || [];
+      renderWordPreviewTable();
+      document.getElementById('wordPreviewCard').classList.remove('hidden');
+      showToast('Pembacaan selesai: ' + res.totalRead + ' soal ditemukan.', 'info');
     }
-
-    return {
-      OptionLabel: label,
-      OptionText: String(o.OptionText || '').trim(),
-      OptionImageURL: String(o.OptionImageURL || '').trim(),
-      PairText: pairText,
-      IsCorrect: isCorrect
-    };
-  });
-
-  let answerKeyFinal = rawKey;
-  if (qType === 'PG') {
-    const found = normalizedOptions.find(o => o.IsCorrect);
-    answerKeyFinal = found ? found.OptionLabel : rawKey.toUpperCase();
-  } else if (qType === 'PGK') {
-    const keys = normalizedOptions.filter(o => o.IsCorrect).map(o => o.OptionLabel);
-    answerKeyFinal = keys.length > 0 ? keys.join(', ') : rawKey.toUpperCase();
-  }
-
-  return {
-    BankID: bankId,
-    QuestionType: qType,
-    Weight: parseFloat(q.Weight) || 1,
-    Difficulty: String(q.Difficulty || 'Sedang').trim() || 'Sedang',
-    ScoringMode: String(q.ScoringMode || 'PARTIAL').trim() || 'PARTIAL',
-    QuestionText: String(q.QuestionText || '').trim(),
-    QuestionImageURL: String(q.QuestionImageURL || '').trim(),
-    AnswerKey: answerKeyFinal,
-    AnswerKeyRaw: rawKey,
-    Discussion: String(q.Discussion || '').trim(),
-    Options: normalizedOptions
-  };
-}
-
-async function handleParseWordDocument() {
-  const bankId = document.getElementById('wordImportBankSelect').value;
-  const fileInput = document.getElementById('wordFileInput');
-  if (!bankId) {
-    showToast('Pilih Bank Soal tujuan terlebih dahulu.', 'warning');
-    return;
-  }
-  if (!fileInput.files || !fileInput.files[0]) {
-    showToast('Pilih file dokumen Microsoft Word (.docx) terlebih dahulu.', 'warning');
-    return;
-  }
-
-  const fileData = await readFileAsBase64(fileInput.files[0]);
-  const res = await callBackend(
-    'parseWordDocumentForPreview',
-    [STATE.token, { fileName: fileData.fileName, base64Data: fileData.base64 }],
-    'Mengekstrak teks & gambar dari dokumen Word ke Supabase Storage...'
-  );
-
-  if (!res || !res.success) {
-    showToast((res && res.message) ? res.message : 'Gagal membaca dokumen Word.', 'error');
-    return;
-  }
-
-  STATE.wordPreviewList = (res.questions || []).map(q => ({
-    ...q,
-    BankID: bankId
-  }));
-  renderWordPreviewTable();
-  document.getElementById('wordPreviewCard').classList.remove('hidden');
-  showToast('Pembacaan selesai: ' + STATE.wordPreviewList.length + ' soal ditemukan.', 'info');
-}
-
-async function handleCommitWordImport() {
-  const bankId = document.getElementById('wordImportBankSelect').value;
-  if (!bankId) {
-    showToast('Pilih Bank Soal tujuan terlebih dahulu.', 'warning');
-    return;
-  }
-  const validQuestions = (STATE.wordPreviewList || []).filter(q => q.isValid);
-  if (validQuestions.length === 0) {
-    showToast('Tidak ada soal valid untuk diimpor. Perbaiki soal yang berwarna merah terlebih dahulu.', 'error');
-    return;
-  }
-
-  if (validQuestions.length < STATE.wordPreviewList.length) {
-    if (!confirm(`Terdapat ${STATE.wordPreviewList.length - validQuestions.length} soal yang belum valid dan akan dilewati. Lanjutkan mengimpor ${validQuestions.length} soal yang valid?`)) {
-      return;
-    }
-  }
-
-  const payloadQuestions = validQuestions.map(q => normalizeQuestionForCommit(q, bankId));
-
-  let res = await callBackend(
-    'commitWordImportQuestions',
-    [STATE.token, bankId, payloadQuestions],
-    'Menyimpan ' + payloadQuestions.length + ' soal ke Bank Soal...'
-  );
-
-  // Fallback jika RPC cbt_api belum memiliki handler commitWordImportQuestions
-  if (!res || res.success === false || Number(res.savedCount || res.insertedCount || 0) === 0) {
-    let savedOk = 0;
-    for (let idx = 0; idx < payloadQuestions.length; idx++) {
-      showLoading(`Menyimpan soal ${idx + 1} dari ${payloadQuestions.length}...`);
-      const singleRes = await callBackend('saveQuestionItem', [STATE.token, payloadQuestions[idx]], null);
-      if (singleRes && singleRes.success) savedOk++;
-    }
-    hideLoading();
-    if (savedOk > 0) {
-      res = { success: true, message: `Berhasil menyimpan ${savedOk} dari ${payloadQuestions.length} soal ke Bank Soal.` };
-    } else {
-      showToast((res && res.message) ? res.message : '0 soal tersimpan. Periksa fungsi cbt_api dan struktur tabel soal di Supabase.', 'error');
-      return;
-    }
-  }
-
-  showToast(res.message || `Berhasil mengimpor ${payloadQuestions.length} soal.`, 'success');
-  clearWordPreview();
-  refreshTeacherData();
-  openQuestionsOfBank(bankId);
-}
 
     function renderWordPreviewTable() {
       const list = STATE.wordPreviewList;
